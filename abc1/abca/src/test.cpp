@@ -28,6 +28,9 @@ int waveformIndex = 0;
 int32_t ampHistory[AVG_SAMPLES] = {0};
 int ampHistoryIndex = 0;
 
+// Serial output mode: 0=Display data, 1=Binary stream for Python
+#define OUTPUT_MODE 1  // Change to 0 for display-only mode
+
 void i2s_install() {
   const i2s_config_t i2s_config = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
@@ -70,7 +73,7 @@ void i2s_setpin() {
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\n=== INMP441 Audio Visualizer ===");
+  Serial.println("\n=== INMP441 Audio Capture ===");
 
   // Initialize OLED
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
@@ -82,9 +85,14 @@ void setup() {
   display.setTextSize(1);
   display.setTextColor(SSD1306_WHITE);
   display.setCursor(0, 0);
-  display.println("Audio Visualizer");
+  display.println("Audio Capture");
   display.setCursor(0, 10);
-  display.println("Initializing...");
+  if (OUTPUT_MODE == 1) {
+    display.println("Mode: Binary");
+    display.println("Streaming to PC");
+  } else {
+    display.println("Mode: Display");
+  }
   display.display();
   delay(1000);
 
@@ -99,7 +107,10 @@ void setup() {
     waveformBuffer[i] = 0;
   }
   
-  Serial.println("Ready! Speak into the microphone...");
+  Serial.println("Ready! Audio streaming...");
+  if (OUTPUT_MODE == 1) {
+    Serial.println("STREAM_START");  // Signal to Python that data is coming
+  }
 }
 
 void loop() {
@@ -120,12 +131,23 @@ void loop() {
   int64_t sumSquares = 0;
   int32_t maxSample = 0;
   
+  // Process all samples
   for (int i = 0; i < samples; i++) {
     // INMP441 outputs 24-bit left-aligned in 32-bit, so shift right by 8
     int32_t sample24 = sBuffer[i] >> 8;  // Now we have signed 24-bit value
     
-    // Convert to 16-bit for visualization (keep sign)
+    // Convert to 16-bit for transmission and visualization
     int16_t sample16 = sample24 >> 8;
+    
+    // Clamp to 16-bit range
+    sample16 = constrain(sample16, -32768, 32767);
+    
+    // Send to Python via Serial (Binary mode for efficiency)
+    if (OUTPUT_MODE == 1) {
+      // Send as binary: START_MARKER + 2 bytes (little-endian)
+      Serial.write((uint8_t)(sample16 & 0xFF));        // Low byte
+      Serial.write((uint8_t)((sample16 >> 8) & 0xFF)); // High byte
+    }
     
     // Accumulate for RMS calculation
     sumSquares += (int64_t)sample16 * sample16;
@@ -136,8 +158,7 @@ void loop() {
       maxSample = absSample;
     }
     
-    // Downsample and store in circular buffer for waveform display
-    // Store every Nth sample to match screen width
+    // Downsample for waveform display on OLED
     if (i % (samples / SCREEN_WIDTH + 1) == 0 && waveformIndex < WAVEFORM_BUFFER_SIZE) {
       waveformBuffer[waveformIndex] = sample16;
       waveformIndex++;
@@ -162,7 +183,7 @@ void loop() {
   }
   avgAmp /= AVG_SAMPLES;
   
-  // Clear display and draw
+  // Update OLED Display
   display.clearDisplay();
   
   // Draw waveform - scrolling from right to left
@@ -185,9 +206,6 @@ void loop() {
     display.drawLine(x, y1, x + 1, y2, SSD1306_WHITE);
   }
   
-  // Draw center reference line (optional - comment out for cleaner look)
-  // display.drawFastHLine(0, midY, SCREEN_WIDTH, SSD1306_WHITE);
-  
   // Display amplitude bar at top
   int barWidth = map(avgAmp, 0, 10000, 0, SCREEN_WIDTH);
   barWidth = constrain(barWidth, 0, SCREEN_WIDTH);
@@ -207,10 +225,10 @@ void loop() {
   }
   waveformBuffer[WAVEFORM_BUFFER_SIZE - 1] = 0;
   
-  // Optional: Print debug info periodically
-  static unsigned long lastPrint = 0;
-  if (millis() - lastPrint > 1000) {
+  // Send statistics for Python (every 100ms worth of data)
+  static unsigned long lastStat = 0;
+  if (OUTPUT_MODE == 0 && millis() - lastStat > 100) {
     Serial.printf("RMS: %d, Peak: %d, Samples: %d\n", (int)avgAmp, (int)maxSample, samples);
-    lastPrint = millis();
+    lastStat = millis();
   }
 }
